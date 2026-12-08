@@ -74,7 +74,7 @@ ${projects}
 
 Tech stack: ${stack}
 
-Contact: GitHub ${SOCIAL.github.href}, LinkedIn ${SOCIAL.linkedin.href}`
+Contact: GitHub ${SOCIAL.github.href}, Discord ${SOCIAL.discord.href}`
 }
 
 // Built once per server instance; the data files don't change at runtime.

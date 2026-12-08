@@ -1,0 +1,10 @@
+{
+  "short_name": "Hammad Afzal",
+  "name": "Hammad Afzal",
+  "description": "Building production-grade AI systems, not just demos.",
+  "icons": [],
+  "id": "/?utm_source=pwa",
+  "start_url": "/?utm_source=pwa",
+  "display": "standalone",
+  "scope": "/"
+}

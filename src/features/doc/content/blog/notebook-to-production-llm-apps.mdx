@@ -1,0 +1,133 @@
+---
+title: "Closing the Gap Between Notebook and Production in LLM Applications"
+description: "A practical analysis of why LLM and RAG systems that perform well in prototypes often degrade in deployment, and the engineering practices that reduce that gap."
+image: /blog/rag-cover.png
+createdAt: 2026-12-10
+updatedAt: 2026-12-10
+---
+
+## Introduction
+
+Prototyping an LLM application in a notebook is relatively straightforward. Deploying one that remains accurate, responsive, and affordable under real usage is considerably harder. In my experience building LLM and RAG systems, the performance difference between a prototype and a deployed system is rarely caused by the model itself. It is usually caused by the surrounding infrastructure: data ingestion, retrieval, error handling, observability, and cost control.
+
+This post summarizes the main sources of that gap and the practices I have found effective in addressing them.
+
+## 1. Evaluation Methodology
+
+Prototypes are typically assessed informally: a small number of queries are run and the outputs are inspected by hand. This approach is subject to selection bias, since the developer already knows the source material and tends to ask questions the system can answer.
+
+Production traffic differs in several ways. Queries are often ambiguous, incomplete, or misspelled, and some fall outside the scope of the indexed documents entirely.
+
+Recommended practices:
+
+- Construct an evaluation set before tuning prompts or retrieval parameters. Even 30 to 50 representative questions provide a more reliable signal than informal testing.
+- Include out-of-scope questions for which the correct behavior is to decline to answer. A system that never abstains is likely producing unsupported claims.
+- Add failed real-world queries to the evaluation set over time, so that it reflects actual usage.
+
+Without a fixed benchmark, it is difficult to determine whether a given change is an improvement or a regression.
+
+## 2. Retrieval Quality
+
+When a RAG system produces an incorrect answer, the cause is more often a retrieval failure than a generation failure. If the relevant passage is not supplied to the model, prompt adjustments are unlikely to help.
+
+![RAG pipeline with common failure points at each stage](/blog/rag-pipeline.webp)
+
+A useful debugging order is:
+
+1. Confirm that the source document was ingested and parsed correctly.
+2. Confirm that the relevant content exists in a chunk after splitting.
+3. Confirm that the chunk appears in the retrieved results.
+4. Only then evaluate whether the model used the retrieved context correctly.
+
+Common issues encountered at each stage include:
+
+- **Chunk boundaries.** Fixed-size splitting can separate tables, lists, or multi-sentence arguments, so that the answer is spread across chunks that are never retrieved together.
+- **Text extraction noise.** Headers, footers, and page numbers extracted from PDFs can contaminate chunks and degrade embedding quality.
+- **Lexical mismatch.** Dense embeddings alone can miss exact identifiers such as product codes, names, and acronyms. Combining vector search with keyword search (hybrid retrieval) often improves recall.
+- **Absence of reranking.** Retrieving a larger candidate set and reranking it with a cross-encoder is a relatively low-cost way to improve precision.
+
+Logging the retrieved chunks for every request makes these failures much easier to diagnose.
+
+## 3. Latency
+
+Response times that are acceptable during development are often unacceptable in a user-facing product. The main contributors to latency are typically:
+
+- Sequential LLM calls that could be executed in parallel
+- Retrieving more context than the model needs
+- Model loading and cold-start overhead
+- Waiting for a complete response before returning anything to the user
+
+Streaming does not reduce total generation time, but it substantially improves perceived responsiveness because output begins immediately. In FastAPI, this can be implemented with a streaming response:
+
+```python
+from fastapi import FastAPI
+from fastapi.responses import StreamingResponse
+
+app = FastAPI()
+
+@app.post("/chat")
+async def chat(payload: ChatRequest):
+    async def token_stream():
+        async for token in llm.astream(payload.question):
+            yield token
+
+    return StreamingResponse(token_stream(), media_type="text/plain")
+```
+
+In addition, every external call should have an explicit timeout so that a slow provider does not block the entire request.
+
+## 4. Reliability and Failure Handling
+
+Notebook code generally assumes that every call succeeds. In production, external services return rate-limit errors and server errors, and models occasionally produce malformed or truncated output.
+
+Practices that improve reliability:
+
+- Retries with exponential backoff and a maximum attempt limit
+- Schema validation of structured outputs rather than assuming they are well formed
+- Defined fallback behavior when the model or vector database is unavailable
+- Idempotent design for long-running jobs, so that a retry does not duplicate work
+
+Orchestration frameworks such as LangGraph are useful here. Representing the workflow as explicit state and transitions makes it easier to identify where a run failed and to resume from that point, compared with a long chain of implicit function calls.
+
+## 5. Observability
+
+A notebook exposes every intermediate result. A deployed service exposes none unless instrumentation is added deliberately. For each request, I log at minimum:
+
+- The user query
+- The retrieved chunks and their scores
+- The final prompt sent to the model
+- The model response, latency, and token counts
+- Any errors or retries
+
+This allows individual failures to be reproduced and analyzed after the fact. Dedicated tracing tools are helpful, but structured logs alone are a considerable improvement over no instrumentation.
+
+## 6. Cost
+
+Per-request costs that appear negligible during testing can become significant at scale. The main drivers are long system prompts, excessive retrieved context, and the use of large models for tasks that smaller models handle adequately.
+
+Approaches to reduce cost:
+
+- Cache repeated queries and embeddings
+- Use smaller models for simple steps such as routing or classification
+- Limit context size. Adding more chunks does not always improve answer quality and can reduce it.
+- Track cost per request from the start of deployment
+
+## 7. Change Management
+
+Prompts, model versions, and library versions all affect system behavior, yet they are often changed without systematic testing. Prompts should be version controlled, and the evaluation set should be run before and after any change. A decline in evaluation score should be treated in the same way as a failing unit test.
+
+## Conclusion
+
+The main lessons can be summarized as follows:
+
+1. Build an evaluation set before optimizing.
+2. Instrument the system from the beginning.
+3. Diagnose retrieval before modifying prompts.
+4. Design explicitly for failure.
+5. Measure latency and cost early.
+
+None of these practices are specific to a particular model or framework, and they are not especially novel. They are, however, what separates a prototype from a system that can be relied upon in practice. A notebook shows whether an approach is viable, while a production deployment shows whether it has been engineered well.
+
+---
+
+*I am happy to discuss related work on [Email](mailto:hmadafzal00@gmail.com) or [GitHub](https://github.com/HmadAfzal).*
